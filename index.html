@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0A1020">
-<meta name="description" content="PronoHockey – buteurs, passeurs et joueurs décisifs NHL">
+<meta name="description" content="PronoHockey – vainqueurs, buts, buteurs, passeurs et joueurs décisifs NHL">
 <title>PronoHockey</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
@@ -218,10 +218,35 @@ function forceEq(id, G) {
   return { att: 1 + w * (e.bp / e.mj / G - 1), def: 1 + w * (e.bc / e.mj / G - 1), bpm: (e.bp + G * M.K_EQ) / (e.mj + M.K_EQ) };
 }
 function statutBless(j) { return S.bless[j.id] || S.bless['n:' + j.nom] || null; }
-function joueursMatch(m) {
+function attendus(m) {         // buts attendus de chaque équipe
   const G = moyLigue();
   const fD = forceEq(m.dom.id, G), fE = forceEq(m.ext.id, G);
-  const lam = { [m.dom.id]: G * fD.att * fE.def * M.DOM, [m.ext.id]: G * fE.att * fD.def / M.DOM };
+  return { lD: G * fD.att * fE.def * M.DOM, lE: G * fE.att * fD.def / M.DOM, fD, fE };
+}
+/* Prono du match : vainqueur et nombre de buts (loi de Poisson) */
+const LIGNES = [4.5, 5.5, 6.5];
+function pronoMatch(m) {
+  const { lD, lE } = attendus(m);
+  const poi = (l, k) => { let f = Math.exp(-l); for (let i = 1; i <= k; i++) f *= l / i; return f; };
+  let dom = 0, nul = 0, ext = 0, best = { p: 0 }; const tot = {};
+  for (let i = 0; i <= 12; i++) for (let k = 0; k <= 12; k++) {
+    const p = poi(lD, i) * poi(lE, k);
+    if (i > k) dom += p; else if (i < k) ext += p; else nul += p;
+    const t = i === k ? i + k + 1 : i + k;   // égalité = prolongation : +1 but (le but ou le tir au but vainqueur)
+    tot[t] = (tot[t] || 0) + p;
+    if (i !== k && p > best.p) best = { p, i, k };
+  }
+  const partD = lD / (lD + lE);
+  const vD = dom + nul * partD, vE = ext + nul * (1 - partD);
+  const over = {}; LIGNES.forEach(l => { over[l] = Object.entries(tot).reduce((s, [t, p]) => s + (+t > l ? p : 0), 0); });
+  const eqPlus = (l, n) => 1 - [...Array(n + 1).keys()].reduce((s, i) => s + poi(l, i), 0);
+  return { lD, lE, total: lD + lE, dom, nul, ext, vD, vE, over, score: best,
+    dom25: eqPlus(lD, 2), ext25: eqPlus(lE, 2), fav: vD >= vE ? m.dom : m.ext, pFav: Math.max(vD, vE), m };
+}
+const ouLigne = (pm, l) => { const o = pm.over[l]; return o >= 0.5 ? { t: `Plus de ${String(l).replace('.', ',')} buts`, p: o } : { t: `Moins de ${String(l).replace('.', ',')} buts`, p: 1 - o }; };
+function joueursMatch(m) {
+  const { lD, lE, fD, fE } = attendus(m);
+  const lam = { [m.dom.id]: lD, [m.ext.id]: lE };
   const bpm = { [m.dom.id]: fD.bpm, [m.ext.id]: fE.bpm };
   const out = [];
   S.joueurs.forEach(j => {
@@ -273,6 +298,14 @@ function vueTop(ev) {
   if (!avenir.length) return h + `<p class="empty">${ev.length ? 'Tous les matchs de cette nuit ont commencé.' : 'Pas de match NHL cette nuit.'}<br>Regarde la nuit suivante.</p>`;
   const tous = avenir.flatMap(joueursMatch).filter(x => !x.incertain);
   const top = (k, n) => tous.slice().sort((a, b) => b[k] - a[k]).slice(0, n);
+  const pms = avenir.map(pronoMatch);
+  const ligneV = x => `<div class="pl m" data-m="${esc(x.m.id)}"><div class="n">${esc(x.fav.nom)} gagne</div><div class="pc">${pc(x.pFav)}</div>
+    <div class="d">${esc(x.m.ext.ab)} @ ${esc(x.m.dom.ab)} · prolongation incluse · ${heure(x.m.date)}</div><div class="co">joue si cote ≥ ${cote(x.pFav)}</div></div>`;
+  const ligneOU = x => { const o = ouLigne(x, 5.5); return `<div class="pl m" data-m="${esc(x.m.id)}"><div class="n">${o.t}</div><div class="pc">${pc(o.p)}</div>
+    <div class="d">${esc(x.m.ext.ab)} @ ${esc(x.m.dom.ab)} · ${x.total.toFixed(1).replace('.', ',')} buts attendus · ${heure(x.m.date)}</div><div class="co">joue si cote ≥ ${cote(o.p)}</div></div>`; };
+  h += `<div class="card hero"><div class="tt">🏆 Les matchs du jour</div><div class="st">Vainqueur probable et nombre de buts</div>
+    <div class="sec">🏆 Victoires les plus probables</div>${pms.slice().sort((a, b) => b.pFav - a.pFav).slice(0, 3).map(ligneV).join('')}
+    <div class="sec">📊 Over / Under 5,5 buts (prolongation incluse)</div>${pms.slice().sort((a, b) => ouLigne(b, 5.5).p - ouLigne(a, 5.5).p).slice(0, 3).map(ligneOU).join('')}</div>`;
   h += `<div class="card hero"><div class="tt">🏒 Les paris joueurs du jour</div><div class="st">${avenir.length} match${avenir.length > 1 ? 's' : ''} · les joueurs les plus probables</div>
     <div class="sec">⭐ Joueurs décisifs (but ou passe)</div>${top('pD', 3).map(x => ligne(x, 'pD')).join('')}
     <div class="sec">🎯 Buteurs</div>${top('pB', 3).map(x => ligne(x, 'pB')).join('')}
@@ -293,6 +326,8 @@ function vueMatchs(ev) {
     const eqH = (t, r) => `<div class="team${r ? ' r' : ''}">${t.logo ? `<img src="${esc(t.logo)}" alt="">` : ''}<div style="min-width:0"><div class="nm">${esc(t.nom)}</div><div class="rec">${esc(t.rec)}</div></div></div>`;
     h += `<div class="card m" data-m="${esc(m.id)}"><div class="meta"><span>${dateCourte(m.date)}</span><span class="heure">${live ? esc(m.detail) : heure(m.date)}</span></div>
       <div class="teams">${eqH(m.ext)}<div class="vs${live ? ' live' : ''}">${live ? esc(m.ext.score) + ' - ' + esc(m.dom.score) : '@'}</div>${eqH(m.dom, 1)}</div>`;
+    const pm = pronoMatch(m), o = ouLigne(pm, 5.5);
+    h += `<div class="mini"><div><span>Victoire</span><b>${esc(pm.fav.nom)}</b><i>${pc(pm.pFav)}</i></div><div><span>Buts</span><b>${pm.total.toFixed(1).replace('.', ',')} attendus · ${o.t.replace(' buts', '')}</b><i>${pc(o.p)}</i></div></div>`;
     if (js.length) h += `<div class="mini">${['pD', 'pB', 'pA'].map(k => { const x = best(k); return `<div><span>${LBL[k][0].slice(0, -1)}</span><b>${esc(x.j.court)} (${esc(x.j.eqAb)})</b><i>${pc(x[k])}</i></div>`; }).join('')}</div>`;
     h += `<button class="more">Voir tous les joueurs</button></div>`;
   });
@@ -302,7 +337,7 @@ function vueJoueurs(ev) {
   let h = chipsJour();
   const avenir = ev.filter(m => m.etat === 'pre');
   if (!avenir.length) return h + '<p class="empty">Aucun match à venir ce jour-là.</p>';
-  if (S.seg === 'duo') S.seg = 'd';
+  if (S.seg === 'duo' || S.seg === 'match') S.seg = 'd';
   const k0 = { b: 'pB', a: 'pA', d: 'pD' }[S.seg], k = k0 + (S.nb > 1 ? S.nb : '');
   const tous = avenir.flatMap(joueursMatch).sort((a, b) => b[k] - a[k]).slice(0, 40);
   const mot = { b: ['but', 'buts'], a: ['passe décisive', 'passes décisives'], d: ['point (but ou passe)', 'points (buts ou passes)'] }[S.seg];
@@ -318,12 +353,24 @@ function ficheMatch(m) {
     return `<table><thead><tr><th class="eq">Joueur</th><th>Éq.</th><th>B</th><th>P</th><th>1+ %</th><th>2+ %</th><th>3+ %</th></tr></thead><tbody>${l.map(x =>
       `<tr><td class="eq">${esc(x.j.court)}${x.incertain ? '<span class="inc">?</span>' : ''}</td><td>${esc(x.j.eqAb)}</td><td>${x.j.b}</td><td>${x.j.a}</td><td class="g">${Math.round(x[k] * 100)}</td><td class="g">${Math.round(x[k + '2'] * 100)}</td><td>${Math.round(x[k + '3'] * 100)}</td></tr>`).join('')}</tbody></table>`;
   };
-  const fseg = () => `<div class="seg" style="grid-template-columns:repeat(4,1fr)">${[['d', 'Décisifs'], ['b', 'Buteurs'], ['a', 'Passeurs'], ['duo', 'Duos']].map(([v, t]) => `<button data-fseg="${v}" class="${S.seg === v ? 'on' : ''}">${t}</button>`).join('')}</div>`;
+  const fseg = () => `<div class="seg" style="grid-template-columns:repeat(5,1fr)">${[['match', 'Match'], ['d', 'Décisifs'], ['b', 'Buteurs'], ['a', 'Passeurs'], ['duo', 'Duos']].map(([v, t]) => `<button data-fseg="${v}" class="${S.seg === v ? 'on' : ''}">${t}</button>`).join('')}</div>`;
   const corpsDuo = () => fseg() + `<div class="sub">Deux joueurs du match : chance que les deux marquent, ou qu'ils marquent 2 buts ou plus (+1,5) / 3 buts ou plus (+2,5) à eux deux</div>
     <table><thead><tr><th class="eq">Duo</th><th>Les 2 marquent</th><th>+1,5</th><th>+2,5</th></tr></thead><tbody>${duos(js).slice(0, 12).map(d =>
       `<tr><td class="eq" style="max-width:170px">${nomDuo(d)}</td><td class="g">${Math.round(d.deux * 100)}</td><td class="g">${Math.round(d.p15 * 100)}</td><td>${Math.round(d.p25 * 100)}</td></tr>`).join('')}</tbody></table>
     <p class="note">En %. Cote minimum à viser : 100 ÷ % × 1,05. Vérifie que les deux joueurs sont alignés avant de parier.</p>`;
-  const corps = () => S.seg === 'duo' ? corpsDuo() : fseg() + `
+  const pm = pronoMatch(m);
+  const lg = (t, p) => `<tr><td class="eq">${t}</td><td class="g">${Math.round(p * 100)}</td><td>${cote(p)}</td></tr>`;
+  const corpsMatch = () => fseg() + `<div class="sub">Buts attendus : ${esc(m.ext.ab)} ${pm.lE.toFixed(1).replace('.', ',')} – ${pm.lD.toFixed(1).replace('.', ',')} ${esc(m.dom.ab)} · score le plus probable ${esc(m.ext.ab)} ${pm.score.k}-${pm.score.i} ${esc(m.dom.ab)}</div>
+    <table><thead><tr><th class="eq">Vainqueur</th><th>%</th><th>Cote ≥</th></tr></thead><tbody>
+    ${lg(esc(m.ext.nom) + ' (prolong. incluse)', pm.vE)}${lg(esc(m.dom.nom) + ' (prolong. incluse)', pm.vD)}</tbody></table>
+    <table style="margin-top:10px"><thead><tr><th class="eq">Temps réglementaire (1N2)</th><th>%</th><th>Cote ≥</th></tr></thead><tbody>
+    ${lg(esc(m.ext.nom), pm.ext)}${lg('Match nul après 60 min', pm.nul)}${lg(esc(m.dom.nom), pm.dom)}</tbody></table>
+    <table style="margin-top:10px"><thead><tr><th class="eq">Total de buts</th><th>Plus %</th><th>Moins %</th></tr></thead><tbody>
+    ${LIGNES.map(l => `<tr><td class="eq">${String(l).replace('.', ',')} buts</td><td class="g">${Math.round(pm.over[l] * 100)}</td><td class="g">${Math.round((1 - pm.over[l]) * 100)}</td></tr>`).join('')}
+    <tr><td class="eq">${esc(m.ext.ab)} +2,5 buts</td><td class="g">${Math.round(pm.ext25 * 100)}</td><td>${Math.round((1 - pm.ext25) * 100)}</td></tr>
+    <tr><td class="eq">${esc(m.dom.ab)} +2,5 buts</td><td class="g">${Math.round(pm.dom25 * 100)}</td><td>${Math.round((1 - pm.dom25) * 100)}</td></tr></tbody></table>
+    <p class="note">Total de buts prolongation et tirs au but inclus (comme chez la plupart des bookmakers). Cote minimum à viser : 100 ÷ % × 1,05.</p>`;
+  const corps = () => S.seg === 'match' ? corpsMatch() : S.seg === 'duo' ? corpsDuo() : fseg() + `
     <div class="sub">% de chances qu'il le fasse 1, 2 ou 3 fois ou plus · B et P = buts et passes cette saison</div>${tab({ b: 'pB', a: 'pA', d: 'pD' }[S.seg])}
     <p class="note">Cote minimum à viser : 100 ÷ % × 1,05 (ex. 25 % → joue si cote ≥ 4,20). « ? » = joueur incertain (blessure légère). Le modèle ne connaît pas la composition du soir : vérifie que le joueur est aligné avant de parier.</p>`;
   ouvrir(`<h3>${esc(m.ext.nom)} @ ${esc(m.dom.nom)}</h3><div class="sub">${dateCourte(m.date)} · ${heure(m.date)}</div><div id="fc">${corps()}</div>`);
@@ -344,7 +391,7 @@ $('#view').addEventListener('click', e => {
   const s = e.target.closest('[data-seg]'); if (s) { S.seg = s.dataset.seg; return rendre(); }
   const nb = e.target.closest('[data-nb]'); if (nb) { S.nb = +nb.dataset.nb; return rendre(); }
   const m = e.target.closest('[data-m]');
-  if (m) { const d = S.data[jourUS(S.jour)]; const mm = d && d.ev.find(x => x.id === m.dataset.m); if (mm) ficheMatch(mm); }
+  if (m) { const d = S.data[jourUS(S.jour)]; const mm = d && d.ev.find(x => x.id === m.dataset.m); if (mm) { S.seg = 'match'; ficheMatch(mm); } }
 });
 $('#tabs').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
