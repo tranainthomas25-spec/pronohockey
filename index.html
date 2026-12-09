@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0A1020">
-<meta name="description" content="PronoHockey – vainqueurs, buts, buteurs, passeurs et joueurs décisifs NHL">
+<meta name="description" content="PronoHockey – vainqueurs, buts, buteurs, passeurs et joueurs décisifs (NHL et Europe)">
 <title>PronoHockey</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
@@ -105,7 +105,7 @@ td.g{font:700 16px "Barlow Condensed",sans-serif;color:var(--gold2)}
   <button class="iconbtn" id="btnRefresh" aria-label="Actualiser"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
 </header>
 <div class="maj" id="maj"></div>
-<main id="view"><p class="empty">Chargement des matchs NHL…</p></main>
+<main id="view"><p class="empty">Chargement des matchs…</p></main>
 <nav class="tabs" id="tabs">
   <button data-tab="top" class="on"><svg viewBox="0 0 24 24"><path d="M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8L3.5 9.2l5.9-.9z"/></svg>Top du jour</button>
   <button data-tab="matchs"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>Matchs</button>
@@ -131,7 +131,14 @@ const M = {
   MARGE: 1.05         // cote minimum = juste prix + 5 %
 };
 
-let S = { jour: 0, tab: 'top', seg: 'd', nb: 1, data: {}, joueurs: null, eq: null, bless: null, t: 0 };
+let S = { lg: store.get('ph_lg') || 'nhl', jour: 0, tab: 'top', seg: 'd', nb: 1, data: {}, joueurs: null, eq: null, bless: null, t: 0, base: {} };
+/* Ligues : la NHL vient d'ESPN, les autres des fichiers écrits chaque jour par le robot GitHub */
+const LIGUES = { nhl: { nom: 'NHL', drap: '🇺🇸' }, liiga: { nom: 'Liiga', drap: '🇫🇮' } };
+const DATA = 'https://raw.githubusercontent.com/tranainthomas25-spec/pronohockey/main/data/';
+const estNHL = () => S.lg === 'nhl';
+const nomLg = () => LIGUES[S.lg].nom;
+const jourEU = dec => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(new Date(Date.now() + dec * 864e5));
+const cleJour = dec => S.lg + ':' + (estNHL() ? jourUS(dec) : jourEU(dec));
 
 const jourUS = dec => {      // date des matchs NHL (heure de New York), décalée de dec jours
   const d = new Date(Date.now() + dec * 864e5);
@@ -147,7 +154,7 @@ const getJ = async u => { const r = await fetch(u); if (!r.ok) throw new Error(r
 /* ---------- Chargement des données ---------- */
 async function chargerBase(force) {
   const cache = store.get('ph_base');
-  if (!force && cache && Date.now() - cache.t < 3 * 3600e3) { Object.assign(S, cache.v); return; }
+  if (!force && cache && Date.now() - cache.t < 3 * 3600e3) { S.base.nhl = cache.v; S.base.nhl.t = cache.t; return; }
   const [p1, p2, st, inj] = await Promise.all([
     getJ(STATS + '?limit=500&sort=offensive.points:desc'),
     getJ(STATS + '?limit=500&sort=offensive.points:desc&page=2').catch(() => null),
@@ -190,13 +197,34 @@ async function chargerBase(force) {
     bless['n:' + a.displayName] = bless[k];
   }));
   const v = { joueurs, eq, bless };
-  Object.assign(S, v);
+  S.base.nhl = Object.assign({ t: Date.now() }, v);
   store.set('ph_base', { t: Date.now(), v });
 }
+async function chargerLigue(force) {          // fichier du robot pour une ligue hors NHL
+  const lg = S.lg, cache = store.get('ph_lg_' + lg);
+  if (!force && S.base[lg] && Date.now() - S.base[lg].t < 10 * 60e3) return;
+  if (!force && cache && Date.now() - cache.t < 10 * 60e3) { S.base[lg] = cache.v; S.base[lg].t = cache.t; return; }
+  const j = await getJ(DATA + lg + '.json?t=' + Math.floor(Date.now() / 60e3));
+  const bless = {};
+  j.joueurs.forEach(x => { if (x.bless) bless[x.id] = { st: 'Out', txt: '' }; });
+  const v = { joueurs: j.joueurs, eq: j.equipes, bless, matchs: j.matchs, maj: j.maj };
+  S.base[lg] = Object.assign({ t: Date.now() }, v);
+  store.set('ph_lg_' + lg, { t: Date.now(), v });
+}
+function activer() { const b = S.base[S.lg]; if (b) { S.joueurs = b.joueurs; S.eq = b.eq; S.bless = b.bless; } }
 async function chargerJour(dec, force) {
-  const d = jourUS(dec);
+  const d = cleJour(dec);
+  if (!estNHL()) {
+    await chargerLigue(force); activer();
+    const ev = S.base[S.lg].matchs.filter(m => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(new Date(m.date)) === jourEU(dec))
+      .sort((a, b) => a.date.localeCompare(b.date));
+    S.data[d] = { t: Date.now(), ev };
+    return ev;
+  }
+  activer();
   if (!force && S.data[d] && Date.now() - S.data[d].t < 60e3) return S.data[d].ev;
-  const j = await getJ(ESPN + 'scoreboard?dates=' + d);
+  const d0 = jourUS(dec);
+  const j = await getJ(ESPN + 'scoreboard?dates=' + d0);
   const ev = (j.events || []).map(e => {
     const c = e.competitions[0], cs = c.competitors;
     const dom = cs.find(x => x.homeAway === 'home'), ext = cs.find(x => x.homeAway === 'away');
@@ -289,13 +317,14 @@ const ligne = (x, k) => {
   return `<div class="pl m" data-m="${esc(x.m.id)}"><div class="n">${esc(x.j.nom)}${TAG[k] ? ` · <span style="color:var(--gold2)">${TAG[k]}</span>` : ''}${x.incertain ? '<span class="inc">incertain</span>' : ''}</div><div class="pc">${pc(p)}</div>
     <div class="d">${esc(x.j.eqAb)} vs ${esc(x.adv)} · ${heure(x.m.date)}</div><div class="co">joue si cote ≥ ${cote(p)}</div></div>`;
 };
-const chipsJour = () => `<div class="chips">${['Cette nuit', 'Nuit suivante'].map((t, i) => `<button class="chip${S.jour === i ? ' on' : ''}" data-jour="${i}">${t}</button>`).join('')}</div>`;
+const chipsLigue = () => `<div class="chips">${Object.entries(LIGUES).map(([k, l]) => `<button class="chip${S.lg === k ? ' on' : ''}" data-lg="${k}">${l.drap} ${l.nom}</button>`).join('')}</div>`;
+const chipsJour = () => chipsLigue() + `<div class="chips">${(estNHL() ? ['Cette nuit', 'Nuit suivante'] : ["Aujourd'hui", 'Demain']).map((t, i) => `<button class="chip${S.jour === i ? ' on' : ''}" data-jour="${i}">${t}</button>`).join('')}</div>`;
 const LBL = { pB: ['Buteurs', 'marque au moins 1 but'], pA: ['Passeurs', 'fait au moins 1 passe décisive'], pD: ['Décisifs', 'but ou passe décisive'] };
 
 function vueTop(ev) {
   const avenir = ev.filter(m => m.etat === 'pre');
   let h = chipsJour();
-  if (!avenir.length) return h + `<p class="empty">${ev.length ? 'Tous les matchs de cette nuit ont commencé.' : 'Pas de match NHL cette nuit.'}<br>Regarde la nuit suivante.</p>`;
+  if (!avenir.length) return h + `<p class="empty">${ev.length ? 'Tous les matchs de ce jour ont commencé.' : 'Pas de match ' + nomLg() + ' ce jour-là.'}<br>Regarde le jour suivant.</p>`;
   const tous = avenir.flatMap(joueursMatch).filter(x => !x.incertain);
   const top = (k, n) => tous.slice().sort((a, b) => b[k] - a[k]).slice(0, n);
   const pms = avenir.map(pronoMatch);
@@ -311,13 +340,13 @@ function vueTop(ev) {
     <div class="sec">🎯 Buteurs</div>${top('pB', 3).map(x => ligne(x, 'pB')).join('')}
     <div class="sec">🅰️ Passeurs</div>${top('pA', 3).map(x => ligne(x, 'pA')).join('')}
     <div class="sec">🔥 Plusieurs fois dans le match (points = buts + passes)</div>${top('pD2', 3).map(x => ligne(x, 'pD2')).join('')}${top('pB2', 2).map(x => ligne(x, 'pB2')).join('')}${top('pA2', 2).map(x => ligne(x, 'pA2')).join('')}
-    <div class="sec">👥 Duos de buteurs (2 joueurs du même match)</div>${avenir.flatMap(m => duos(joueursMatch(m))).sort((a, b) => b.p15 - a.p15).slice(0, 3).map(ligneDuo).join('')}
+    ${estNHL() ? '' : '<!--'}<div class="sec">👥 Duos de buteurs (2 joueurs du même match)</div>${avenir.flatMap(m => duos(joueursMatch(m))).sort((a, b) => b.p15 - a.p15).slice(0, 3).map(ligneDuo).join('')}${estNHL() ? '' : '-->'}
     <p class="note">💡 Joue un pari seulement si la cote du bookmaker est au moins égale à la « cote ≥ » affichée, avec 1 à 2 % de ta bankroll. Vérifie avant le match que le joueur est bien aligné.</p></div>`;
   return h;
 }
 function vueMatchs(ev) {
   let h = chipsJour();
-  if (!ev.length) return h + '<p class="empty">Pas de match NHL ce jour-là.</p>';
+  if (!ev.length) return h + '<p class="empty">Pas de match ' + nomLg() + ' ce jour-là.</p>';
   h += '<div class="grid2">';
   ev.forEach(m => {
     const js = joueursMatch(m).filter(x => !x.incertain);
@@ -353,7 +382,7 @@ function ficheMatch(m) {
     return `<table><thead><tr><th class="eq">Joueur</th><th>Éq.</th><th>B</th><th>P</th><th>1+ %</th><th>2+ %</th><th>3+ %</th></tr></thead><tbody>${l.map(x =>
       `<tr><td class="eq">${esc(x.j.court)}${x.incertain ? '<span class="inc">?</span>' : ''}</td><td>${esc(x.j.eqAb)}</td><td>${x.j.b}</td><td>${x.j.a}</td><td class="g">${Math.round(x[k] * 100)}</td><td class="g">${Math.round(x[k + '2'] * 100)}</td><td>${Math.round(x[k + '3'] * 100)}</td></tr>`).join('')}</tbody></table>`;
   };
-  const fseg = () => `<div class="seg" style="grid-template-columns:repeat(5,1fr)">${[['match', 'Match'], ['d', 'Décisifs'], ['b', 'Buteurs'], ['a', 'Passeurs'], ['duo', 'Duos']].map(([v, t]) => `<button data-fseg="${v}" class="${S.seg === v ? 'on' : ''}">${t}</button>`).join('')}</div>`;
+  const fseg = () => `<div class="seg" style="grid-template-columns:repeat(${estNHL() ? 5 : 4},1fr)">${[['match', 'Match'], ['d', 'Décisifs'], ['b', 'Buteurs'], ['a', 'Passeurs']].concat(estNHL() ? [['duo', 'Duos']] : []).map(([v, t]) => `<button data-fseg="${v}" class="${S.seg === v ? 'on' : ''}">${t}</button>`).join('')}</div>`;
   const corpsDuo = () => fseg() + `<div class="sub">Deux joueurs du match : chance que les deux marquent, ou qu'ils marquent 2 buts ou plus (+1,5) / 3 buts ou plus (+2,5) à eux deux</div>
     <table><thead><tr><th class="eq">Duo</th><th>Les 2 marquent</th><th>+1,5</th><th>+2,5</th></tr></thead><tbody>${duos(js).slice(0, 12).map(d =>
       `<tr><td class="eq" style="max-width:170px">${nomDuo(d)}</td><td class="g">${Math.round(d.deux * 100)}</td><td class="g">${Math.round(d.p15 * 100)}</td><td>${Math.round(d.p25 * 100)}</td></tr>`).join('')}</tbody></table>
@@ -383,15 +412,16 @@ async function rendre() {
   const ev = await chargerJour(S.jour);
   const v = { top: vueTop, matchs: vueMatchs, joueurs: vueJoueurs }[S.tab];
   $('#view').innerHTML = v(ev);
-  const t = store.get('ph_base');
-  $('#maj').textContent = t ? 'Stats joueurs mises à jour à ' + new Date(t.t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '';
+  const b = S.base[S.lg], t = b && (estNHL() ? b.t : Date.parse(b.maj));
+  $('#maj').textContent = t ? nomLg() + ' · stats mises à jour le ' + new Date(t).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
 }
 $('#view').addEventListener('click', e => {
   const c = e.target.closest('[data-jour]'); if (c) { S.jour = +c.dataset.jour; return rendre(); }
+  const lg = e.target.closest('[data-lg]'); if (lg && lg.dataset.lg !== S.lg) { S.lg = lg.dataset.lg; S.jour = 0; store.set('ph_lg', S.lg); return demarrer(false); }
   const s = e.target.closest('[data-seg]'); if (s) { S.seg = s.dataset.seg; return rendre(); }
   const nb = e.target.closest('[data-nb]'); if (nb) { S.nb = +nb.dataset.nb; return rendre(); }
   const m = e.target.closest('[data-m]');
-  if (m) { const d = S.data[jourUS(S.jour)]; const mm = d && d.ev.find(x => x.id === m.dataset.m); if (mm) { S.seg = 'match'; ficheMatch(mm); } }
+  if (m) { const d = S.data[cleJour(S.jour)]; const mm = d && d.ev.find(x => x.id === m.dataset.m); if (mm) { S.seg = 'match'; ficheMatch(mm); } }
 });
 $('#tabs').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
@@ -400,12 +430,12 @@ $('#tabs').addEventListener('click', e => {
 });
 async function demarrer(force) {
   $('#btnRefresh').classList.add('spin');
-  try { await chargerBase(force); await chargerJour(S.jour, force); await rendre(); }
-  catch (e) { $('#view').innerHTML = `<p class="empty">Impossible de charger les données NHL.<br>Vérifie ta connexion puis appuie sur ↻.</p>`; }
+  try { if (estNHL()) await chargerBase(force); await chargerJour(S.jour, force); await rendre(); }
+  catch (e) { $('#view').innerHTML = chipsLigue() + `<p class="empty">Impossible de charger les données ${nomLg()}.<br>Vérifie ta connexion puis appuie sur ↻.</p>`; }
   $('#btnRefresh').classList.remove('spin');
 }
 $('#btnRefresh').addEventListener('click', () => demarrer(true));
-setInterval(() => { if (!document.hidden && S.tab === 'matchs') chargerJour(S.jour, true).then(rendre).catch(() => {}); }, 60e3);
+setInterval(() => { if (!document.hidden && S.tab === 'matchs' && estNHL()) chargerJour(S.jour, true).then(rendre).catch(() => {}); }, 60e3);
 demarrer(false);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 </script>
