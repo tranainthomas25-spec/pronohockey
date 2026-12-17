@@ -112,6 +112,7 @@ td.g{font:700 16px "Barlow Condensed",sans-serif;color:var(--gold2)}
   <button data-tab="joueurs"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>Joueurs</button>
 </nav>
 <div class="veil hidden" id="veil"><div class="sheet" id="sheet"></div></div>
+<script src="../hoopradar/absents.js?v=1"></script>
 <script>
 'use strict';
 const $ = s => document.querySelector(s);
@@ -344,6 +345,7 @@ function vueTop(ev) {
     <p class="note">💡 Joue un pari seulement si la cote du bookmaker est au moins égale à la « cote ≥ » affichée, avec 1 à 2 % de ta bankroll. Vérifie avant le match que le joueur est bien aligné.</p></div>`;
   return h;
 }
+const hrBoxH = (m, pm) => { if (!estNHL() || m.etat === 'post' || !window.HR || !HR.ready('nhl')) return ''; const r = HR.nhl(m.dom.id, m.ext.id, pm.lD, pm.lE); return r ? HR.box('nhl', [[m.ext.nom, pm.vE, r.ext], [m.dom.nom, pm.vD, r.dom]]) : ''; };
 function vueMatchs(ev) {
   let h = chipsJour();
   if (!ev.length) return h + '<p class="empty">Pas de match ' + nomLg() + ' ce jour-là.</p>';
@@ -356,7 +358,7 @@ function vueMatchs(ev) {
     h += `<div class="card m" data-m="${esc(m.id)}"><div class="meta"><span>${dateCourte(m.date)}</span><span class="heure">${live ? esc(m.detail) : heure(m.date)}</span></div>
       <div class="teams">${eqH(m.ext)}<div class="vs${live ? ' live' : ''}">${live ? esc(m.ext.score) + ' - ' + esc(m.dom.score) : '@'}</div>${eqH(m.dom, 1)}</div>`;
     const pm = pronoMatch(m), o = ouLigne(pm, 5.5);
-    h += `<div class="mini"><div><span>Victoire</span><b>${esc(pm.fav.nom)}</b><i>${pc(pm.pFav)}</i></div><div><span>Buts</span><b>${pm.total.toFixed(1).replace('.', ',')} attendus · ${o.t.replace(' buts', '')}</b><i>${pc(o.p)}</i></div></div>`;
+    h += `<div class="mini"><div><span>Victoire</span><b>${esc(pm.fav.nom)}</b><i>${pc(pm.pFav)}</i></div><div><span>Buts</span><b>${pm.total.toFixed(1).replace('.', ',')} attendus · ${o.t.replace(' buts', '')}</b><i>${pc(o.p)}</i></div></div>` + hrBoxH(m, pm);
     if (js.length) h += `<div class="mini">${['pD', 'pB', 'pA'].map(k => { const x = best(k); return `<div><span>${LBL[k][0].slice(0, -1)}</span><b>${esc(x.j.court)} (${esc(x.j.eqAb)})</b><i>${pc(x[k])}</i></div>`; }).join('')}</div>`;
     h += `<button class="more">Voir tous les joueurs</button></div>`;
   });
@@ -391,7 +393,7 @@ function ficheMatch(m) {
   const lg = (t, p) => `<tr><td class="eq">${t}</td><td class="g">${Math.round(p * 100)}</td><td>${cote(p)}</td></tr>`;
   const corpsMatch = () => fseg() + `<div class="sub">Buts attendus : ${esc(m.ext.ab)} ${pm.lE.toFixed(1).replace('.', ',')} – ${pm.lD.toFixed(1).replace('.', ',')} ${esc(m.dom.ab)} · score le plus probable ${esc(m.ext.ab)} ${pm.score.k}-${pm.score.i} ${esc(m.dom.ab)}</div>
     <table><thead><tr><th class="eq">Vainqueur</th><th>%</th><th>Cote ≥</th></tr></thead><tbody>
-    ${lg(esc(m.ext.nom) + ' (prolong. incluse)', pm.vE)}${lg(esc(m.dom.nom) + ' (prolong. incluse)', pm.vD)}</tbody></table>
+    ${lg(esc(m.ext.nom) + ' (prolong. incluse)', pm.vE)}${lg(esc(m.dom.nom) + ' (prolong. incluse)', pm.vD)}</tbody></table>${hrBoxH(m, pm)}
     <table style="margin-top:10px"><thead><tr><th class="eq">Temps réglementaire (1N2)</th><th>%</th><th>Cote ≥</th></tr></thead><tbody>
     ${lg(esc(m.ext.nom), pm.ext)}${lg('Match nul après 60 min', pm.nul)}${lg(esc(m.dom.nom), pm.dom)}</tbody></table>
     <table style="margin-top:10px"><thead><tr><th class="eq">Total de buts</th><th>Plus %</th><th>Moins %</th></tr></thead><tbody>
@@ -437,6 +439,7 @@ async function demarrer(force) {
 $('#btnRefresh').addEventListener('click', () => demarrer(true));
 setInterval(() => { if (!document.hidden && S.tab === 'matchs' && estNHL()) chargerJour(S.jour, true).then(rendre).catch(() => {}); }, 60e3);
 demarrer(false);
+if (window.HR) { HR.onUpdate(() => rendre()); HR.load('nhl').catch(() => {}); }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 </script>
 </body>
